@@ -27,6 +27,7 @@ export default function SessionPage({ params }: { params: Promise<{ id: string }
   const [activeUsers, setActiveUsers] = useState<User[]>([]);
   const [isConnected, setIsConnected] = useState(false);
   const [geoError, setGeoError] = useState<string | null>(null);
+  const [focusLocation, setFocusLocation] = useState<{ lat: number; lng: number } | null>(null);
   const socketRef = useRef<Socket | null>(null);
   const currentUserRef = useRef<User | null>(null);
 
@@ -152,74 +153,136 @@ export default function SessionPage({ params }: { params: Promise<{ id: string }
   const isSecure = typeof window !== "undefined" && window.isSecureContext;
 
   return (
-    <div className="h-screen w-full relative">
-      <div className="absolute top-4 left-4 z-[1000] bg-white p-4 rounded shadow text-black max-w-sm w-full">
-        <div className="flex justify-between items-center mb-2">
-            <h1 className="font-bold text-lg">Group: {sessionId}</h1>
-            <span className={`w-3 h-3 rounded-full ${isConnected ? "bg-green-500" : "bg-red-500"}`} title={isConnected ? "Connected" : "Disconnected"}></span>
-        </div>
+    <div className="h-screen w-full relative bg-slate-900">
+      {/* Sidebar / Overlay */}
+      <div className="absolute top-4 left-4 z-[1000] w-full max-w-sm flex flex-col gap-4">
         
-        {geoError && (
-            <div className="mb-2 p-2 bg-red-100 border border-red-400 text-red-700 text-xs rounded">
-                <strong>Location Error:</strong> {geoError}
-                {!isSecure && (
-                    <div className="mt-1">
-                        ⚠️ You are on an insecure connection (HTTP). Location access requires HTTPS or localhost. 
-                        See instructions for Chrome Flags.
+        {/* Glass Card */}
+        <div className="bg-slate-900/90 backdrop-blur-md p-5 rounded-2xl shadow-2xl border border-slate-700/50 text-slate-100 flex flex-col gap-4 transition-all duration-300">
+            {/* Header */}
+            <div className="flex justify-between items-center border-b border-slate-700/50 pb-3">
+                <div className="flex flex-col">
+                    <span className="text-xs uppercase tracking-wider text-slate-400 font-semibold">Session ID</span>
+                    <h1 className="font-bold text-xl tracking-tight text-white font-mono">{sessionId}</h1>
+                </div>
+                <div 
+                    className={`px-3 py-1 rounded-full text-xs font-bold border ${isConnected ? "bg-emerald-500/20 text-emerald-400 border-emerald-500/30" : "bg-rose-500/20 text-rose-400 border-rose-500/30"} flex items-center gap-2`}
+                >
+                    <span className={`w-2 h-2 rounded-full ${isConnected ? "bg-emerald-400 animate-pulse" : "bg-rose-400"}`}></span>
+                    {isConnected ? "LIVE" : "OFFLINE"}
+                </div>
+            </div>
+            
+            {/* Error Message */}
+            {geoError && (
+                <div className="p-3 bg-rose-500/10 border border-rose-500/20 text-rose-300 text-xs rounded-lg flex gap-2 items-start">
+                    <span>⚠️</span>
+                    <div>
+                        <strong>Location Error:</strong> {geoError}
+                        {!isSecure && (
+                            <div className="mt-1 opacity-75">
+                                Enable HTTPS for better accuracy.
+                            </div>
+                        )}
                     </div>
+                </div>
+            )}
+
+            {/* Current User Info */}
+            <div className="flex items-center justify-between bg-slate-800/50 p-3 rounded-xl border border-slate-700/50">
+                <div className="flex items-center gap-3">
+                     {/* Avatar for "You" - reuse helper logic concept (inline color gen for UI) */}
+                     <div className="w-10 h-10 rounded-full bg-gradient-to-br from-indigo-500 to-purple-500 flex items-center justify-center text-white font-bold shadow-lg border-2 border-slate-600">
+                         Y
+                     </div>
+                     <div className="flex flex-col">
+                         <span className="text-xs text-slate-400">You are logged in as</span>
+                         <span className="text-sm font-bold text-white">{currentUser?.name || "Connecting..."}</span>
+                     </div>
+                </div>
+                {sessionData?.adminId === currentUser?.id && (
+                    <span className="px-2 py-0.5 text-[10px] font-bold bg-amber-500/20 text-amber-400 border border-amber-500/30 rounded uppercase tracking-wide">
+                        Admin
+                    </span>
                 )}
             </div>
-        )}
 
-        <p className="text-sm border-b pb-2 mb-2">
-            Logged in as: <strong>{currentUser?.name || "Connecting..."}</strong>
+            {/* Admin Controls */}
             {sessionData?.adminId === currentUser?.id && (
-                <span className="ml-2 px-1 text-[10px] uppercase font-bold bg-yellow-500 text-black rounded">Admin</span>
+                 <button 
+                    className="w-full text-xs font-semibold bg-slate-800 hover:bg-slate-700 text-slate-300 py-2 rounded-lg border border-slate-700 transition-colors flex items-center justify-center gap-2"
+                    onClick={() => alert("Settings Panel (Admin Only)")}
+                 >
+                     ⚙️ Session Settings
+                 </button>
             )}
-        </p>
 
-        {sessionData?.adminId === currentUser?.id && (
-             <button 
-                className="w-full text-xs bg-slate-800 text-white px-3 py-2 rounded mb-2 hover:bg-slate-700 transition-colors"
-                onClick={() => alert("Settings Panel (Admin Only)")}
-             >
-                 ⚙️ Session Settings
-             </button>
-        )}
-        
-        <div className="mt-4 max-h-40 overflow-y-auto">
-            <h3 className="font-semibold text-xs text-gray-500 mb-1">Members ({activeUsers.length})</h3>
-            {activeUsers.length === 0 ? (
-                <p className="text-xs text-slate-400">No other users active.</p>
-            ) : (
-                <ul className="space-y-1">
-                    {activeUsers.map(u => {
-                        const dist = currentUser ? calculateDistance(currentUser.latitude, currentUser.longitude, u.latitude, u.longitude) : 0;
-                        return (
-                            <li key={u.id} className="text-xs flex justify-between items-center border-b pb-1">
-                                <span>{u.name}</span>
-                                <span className="text-blue-600 font-mono">{dist} km</span>
-                            </li>
-                        )
-                    })}
-                </ul>
-            )}
+             {/* Member List */}
+            <div className="flex flex-col gap-2">
+                <h3 className="text-xs font-bold text-slate-500 uppercase tracking-wider mb-1 px-1">
+                    Active Members ({activeUsers.length})
+                </h3>
+                
+                <div className="flex flex-col gap-2 max-h-[30vh] overflow-y-auto pr-1">
+                    {activeUsers.length === 0 ? (
+                        <p className="text-sm text-slate-500 italic px-2">Waiting for others to join...</p>
+                    ) : (
+                        activeUsers.map(u => {
+                            const dist = currentUser ? calculateDistance(currentUser.latitude, currentUser.longitude, u.latitude, u.longitude) : 0;
+                            return (
+                                <div 
+                                    key={u.id} 
+                                    onClick={() => setFocusLocation({ lat: u.latitude, lng: u.longitude })}
+                                    className="group flex items-center justify-between p-3 rounded-xl bg-slate-800/30 hover:bg-slate-700/50 border border-transparent hover:border-slate-600 cursor-pointer transition-all duration-200"
+                                >
+                                    <div className="flex items-center gap-3">
+                                        <div className="w-8 h-8 rounded-full bg-slate-700 flex items-center justify-center text-xs font-bold text-slate-300 border border-slate-600 group-hover:scale-110 transition-transform">
+                                            {u.name.charAt(0).toUpperCase()}
+                                        </div>
+                                        <span className="text-sm font-medium text-slate-200 group-hover:text-white transition-colors">{u.name}</span>
+                                    </div>
+                                    <div className="flex items-center gap-1 text-xs font-mono text-emerald-400 bg-emerald-500/10 px-2 py-1 rounded">
+                                        📍 {dist} km
+                                    </div>
+                                </div>
+                            )
+                        })
+                    )}
+                </div>
+            </div>
+
+            {/* Action Buttons */}
+            <div className="flex flex-col gap-2 pt-2 border-t border-slate-700/50">
+                <button 
+                    className="w-full py-3 bg-gradient-to-r from-indigo-600 to-blue-600 hover:from-indigo-500 hover:to-blue-500 text-white rounded-xl font-bold text-sm shadow-lg shadow-indigo-500/20 active:scale-[0.98] transition-all flex items-center justify-center gap-2"
+                    onClick={() => {
+                        if (currentUser && currentUser.latitude && currentUser.longitude) {
+                            setFocusLocation({ lat: currentUser.latitude, lng: currentUser.longitude });
+                        } else {
+                            alert("Location not found yet.");
+                        }
+                    }}
+                >
+                    🎯 Recenter Map
+                </button>
+
+                <button 
+                    className="w-full py-3 bg-slate-800 hover:bg-slate-700 text-slate-300 hover:text-white rounded-xl font-semibold text-sm border border-slate-700 active:scale-[0.98] transition-all flex items-center justify-center gap-2"
+                    onClick={() => {
+                        navigator.clipboard.writeText(window.location.href);
+                        alert("Link copied!");
+                    }}
+                >
+                    🔗 Copy Invite Link
+                </button>
+            </div>
         </div>
-        
-        <button 
-            className="mt-4 text-xs bg-gray-200 px-3 py-2 rounded w-full hover:bg-gray-300 transition-colors"
-            onClick={() => {
-                navigator.clipboard.writeText(window.location.href);
-                alert("Link copied!");
-            }}
-        >
-            Copy Invite Link
-        </button>
       </div>
-
-      <SessionMap 
+ 
+       <SessionMap 
         myLocation={currentUser ? { lat: currentUser.latitude, lng: currentUser.longitude } : null} 
         users={activeUsers.filter(u => u.id !== currentUser?.id)} 
+        focusTarget={focusLocation}
       />
     </div>
   );

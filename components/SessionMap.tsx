@@ -24,19 +24,6 @@ interface User {
   longitude: number;
 }
 
-interface MapProps {
-  myLocation: { lat: number; lng: number } | null;
-  users: User[];
-}
-
-function MapUpdater({ center }: { center: { lat: number; lng: number } }) {
-  const map = useMap();
-  useEffect(() => {
-    map.flyTo(center, map.getZoom());
-  }, [center, map]);
-  return null;
-}
-
 // Helper to generate deterministic color from string
 function stringToColor(str: string) {
   let hash = 0;
@@ -47,19 +34,38 @@ function stringToColor(str: string) {
   return "#" + "00000".substring(0, 6 - c.length) + c;
 }
 
-function getUserIcon(name: string) {
+function getUserIcon(name: string, isMe = false) {
   const color = stringToColor(name || "Unknown");
   const initial = (name || "?").charAt(0).toUpperCase();
   
+  const borderColor = isMe ? "#FFD700" : "white"; // Gold for me, white for others
+  const shadow = isMe ? "0 0 15px #FFD700" : "0 2px 4px rgba(0,0,0,0.3)"; // Glow for me
+  const zIndex = isMe ? 1000 : 1;
+  const borderWidth = isMe ? "3px" : "2px";
+
   return L.divIcon({
     className: "custom-user-marker",
-    html: `<div style="background-color: ${color}; width: 32px; height: 32px; border-radius: 50%; display: flex; align-items: center; justify-content: center; border: 2px solid white; box-shadow: 0 2px 4px rgba(0,0,0,0.3); color: white; font-weight: bold; font-family: sans-serif;">${initial}</div>`,
+    html: `<div style="background-color: ${color}; width: 32px; height: 32px; border-radius: 50%; display: flex; align-items: center; justify-content: center; border: ${borderWidth} solid ${borderColor}; box-shadow: ${shadow}; color: white; font-weight: bold; font-family: sans-serif;">${initial}</div>`,
     iconSize: [32, 32],
     iconAnchor: [16, 16], // Center it
   });
 }
 
-export default function SessionMap({ myLocation, users }: MapProps) {
+interface MapProps {
+  myLocation: { lat: number; lng: number } | null;
+  users: User[];
+  focusTarget: { lat: number; lng: number } | null;
+}
+
+function MapUpdater({ center }: { center: { lat: number; lng: number } }) {
+  const map = useMap();
+  useEffect(() => {
+    map.flyTo(center, 16); // High zoom for focus
+  }, [center, map]);
+  return null;
+}
+
+export default function SessionMap({ myLocation, users, focusTarget }: MapProps) {
   const center = myLocation || { lat: 51.505, lng: -0.09 }; // Default: London
 
   return (
@@ -73,14 +79,24 @@ export default function SessionMap({ myLocation, users }: MapProps) {
         url="https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png"
       />
       
-      {myLocation && <MapUpdater center={myLocation} />}
+      {/* If focusTarget is provided, fly to it. Otherwise, optionally follow myLocation? 
+          Actually, the requester just said "move to their pointer". 
+          Let's verify logic:
+          - If focusTarget changes, MapUpdater flies there. 
+          - But MapUpdater is currently mounted conditionally? No.
+          - We need a Ref/Effect to handle the updates.
+      */}
+      {focusTarget && <MapUpdater center={focusTarget} />}
+      {/* Also fly to Start initially? */}
+      {!focusTarget && myLocation && <MapUpdater center={myLocation} />}
 
-      {/* My Location - Keep distinct or use same style? User said "separate icons for different users". 
-          Let's make "Me" distinct or at least labeled "You". 
-          Let's use the same style but maybe a specific color or just the name. 
-          Actually, let's stick to the generated color so I am also "a user". */}
+      {/* My Location */}
       {myLocation && (
-        <Marker position={myLocation} icon={getUserIcon("You")}>
+        <Marker 
+          position={myLocation} 
+          icon={getUserIcon("You", true)}
+          zIndexOffset={1000} // Ensure on top
+        >
           <Popup>You are here</Popup>
         </Marker>
       )}
