@@ -22,15 +22,29 @@ interface User {
 export default function SessionPage({ params }: { params: Promise<{ id: string }> }) {
   const router = useRouter();
   const [sessionId, setSessionId] = useState<string | null>(null);
+  const [sessionData, setSessionData] = useState<{ adminId: string } | null>(null);
   const [currentUser, setCurrentUser] = useState<User | null>(null);
   const [activeUsers, setActiveUsers] = useState<User[]>([]);
   const [isConnected, setIsConnected] = useState(false);
   const [geoError, setGeoError] = useState<string | null>(null);
   const socketRef = useRef<Socket | null>(null);
+  const currentUserRef = useRef<User | null>(null);
+
+  // Keep ref in sync with state for event handlers
+  useEffect(() => {
+    currentUserRef.current = currentUser;
+  }, [currentUser]);
 
   // Unwrap params
   useEffect(() => {
-    params.then((p) => setSessionId(p.id));
+    params.then((p) => {
+        setSessionId(p.id);
+        // Fetch session details to get adminId
+        fetch(`/api/sessions/${p.id}`)
+            .then(res => res.json())
+            .then(data => setSessionData(data))
+            .catch(err => console.error("Failed to fetch session", err));
+    });
   }, [params]);
 
   useEffect(() => {
@@ -62,6 +76,7 @@ export default function SessionPage({ params }: { params: Promise<{ id: string }
       });
 
       socketInited.on("user-joined", () => {
+         const user = currentUserRef.current;
          if (user && user.latitude && user.longitude) {
              socketInited.emit("update-location", {
                  sessionId,
@@ -156,7 +171,21 @@ export default function SessionPage({ params }: { params: Promise<{ id: string }
             </div>
         )}
 
-        <p className="text-sm">Logged in as: <strong>{currentUser?.name || "Connecting..."}</strong></p>
+        <p className="text-sm border-b pb-2 mb-2">
+            Logged in as: <strong>{currentUser?.name || "Connecting..."}</strong>
+            {sessionData?.adminId === currentUser?.id && (
+                <span className="ml-2 px-1 text-[10px] uppercase font-bold bg-yellow-500 text-black rounded">Admin</span>
+            )}
+        </p>
+
+        {sessionData?.adminId === currentUser?.id && (
+             <button 
+                className="w-full text-xs bg-slate-800 text-white px-3 py-2 rounded mb-2 hover:bg-slate-700 transition-colors"
+                onClick={() => alert("Settings Panel (Admin Only)")}
+             >
+                 ⚙️ Session Settings
+             </button>
+        )}
         
         <div className="mt-4 max-h-40 overflow-y-auto">
             <h3 className="font-semibold text-xs text-gray-500 mb-1">Members ({activeUsers.length})</h3>
