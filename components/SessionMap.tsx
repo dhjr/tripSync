@@ -73,6 +73,8 @@ export default function SessionMap({ myLocation, users, focusTarget }: MapProps)
       center={center}
       zoom={13}
       style={{ height: "100%", width: "100%" }}
+      zoomControl={false}
+      attributionControl={false}
     >
       <TileLayer
         attribution='&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors'

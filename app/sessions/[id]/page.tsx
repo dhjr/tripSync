@@ -28,6 +28,7 @@ export default function SessionPage({ params }: { params: Promise<{ id: string }
   const [isConnected, setIsConnected] = useState(false);
   const [geoError, setGeoError] = useState<string | null>(null);
   const [focusLocation, setFocusLocation] = useState<{ lat: number; lng: number } | null>(null);
+  const [isSidebarOpen, setIsSidebarOpen] = useState(true);
   const socketRef = useRef<Socket | null>(null);
   const currentUserRef = useRef<User | null>(null);
 
@@ -153,25 +154,39 @@ export default function SessionPage({ params }: { params: Promise<{ id: string }
   const isSecure = typeof window !== "undefined" && window.isSecureContext;
 
   return (
-    <div className="h-screen w-full relative bg-slate-900">
+    <div className="h-screen w-full relative bg-slate-900 overflow-hidden">
       {/* Sidebar / Overlay */}
-      <div className="absolute top-4 left-4 z-[1000] w-full max-w-sm flex flex-col gap-4">
+      <div className={`absolute top-4 left-4 right-4 md:right-auto md:w-full md:max-w-sm z-[1000] flex flex-col gap-4 transition-all duration-300 ${isSidebarOpen ? "" : "w-auto"}`}>
         
         {/* Glass Card */}
-        <div className="bg-slate-900/90 backdrop-blur-md p-5 rounded-2xl shadow-2xl border border-slate-700/50 text-slate-100 flex flex-col gap-4 transition-all duration-300">
-            {/* Header */}
-            <div className="flex justify-between items-center border-b border-slate-700/50 pb-3">
-                <div className="flex flex-col">
+        <div className="bg-slate-900/90 backdrop-blur-md p-4 md:p-5 rounded-2xl shadow-2xl border border-slate-700/50 text-slate-100 flex flex-col gap-4 transition-all duration-300">
+            {/* Header / Toggle Area */}
+            <div className="flex justify-between items-start md:items-center border-slate-700/50 gap-2">
+                <div className="flex flex-col min-w-0 overflow-hidden">
                     <span className="text-xs uppercase tracking-wider text-slate-400 font-semibold">Session ID</span>
-                    <h1 className="font-bold text-xl tracking-tight text-white font-mono">{sessionId}</h1>
+                    <h1 className="font-bold text-xl tracking-tight text-white font-mono truncate" title={sessionId || ""}>{sessionId}</h1>
                 </div>
-                <div 
-                    className={`px-3 py-1 rounded-full text-xs font-bold border ${isConnected ? "bg-emerald-500/20 text-emerald-400 border-emerald-500/30" : "bg-rose-500/20 text-rose-400 border-rose-500/30"} flex items-center gap-2`}
-                >
-                    <span className={`w-2 h-2 rounded-full ${isConnected ? "bg-emerald-400 animate-pulse" : "bg-rose-400"}`}></span>
-                    {isConnected ? "LIVE" : "OFFLINE"}
+
+                <div className="flex items-center gap-2 flex-shrink-0">
+                    <div 
+                        className={`px-3 py-1 rounded-full text-xs font-bold border ${isConnected ? "bg-emerald-500/20 text-emerald-400 border-emerald-500/30" : "bg-rose-500/20 text-rose-400 border-rose-500/30"} flex items-center gap-2`}
+                    >
+                        <span className={`w-2 h-2 rounded-full ${isConnected ? "bg-emerald-400 animate-pulse" : "bg-rose-400"}`}></span>
+                        <span className={isSidebarOpen ? "block" : "hidden"}>{isConnected ? "LIVE" : "OFFLINE"}</span>
+                    </div>
+
+                    <button 
+                        onClick={() => setIsSidebarOpen(!isSidebarOpen)}
+                        className="p-2 bg-slate-800 hover:bg-slate-700 rounded-lg text-slate-300 transition-colors border border-slate-700"
+                        title={isSidebarOpen ? "Minimize" : "Expand"}
+                    >
+                        {isSidebarOpen ? "▼" : "▲"}
+                    </button>
                 </div>
             </div>
+            
+            {/* Collapsible Content */}
+            <div className={`flex flex-col gap-4 transition-all duration-300 overflow-hidden ${isSidebarOpen ? "max-h-[80vh] opacity-100" : "max-h-0 opacity-0"}`}>
             
             {/* Error Message */}
             {geoError && (
@@ -275,6 +290,7 @@ export default function SessionPage({ params }: { params: Promise<{ id: string }
                 >
                     🔗 Copy Invite Link
                 </button>
+            </div>
             </div>
         </div>
       </div>
