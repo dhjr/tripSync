@@ -1,20 +1,26 @@
-import "./globals.css";
 import type { Metadata } from "next";
+import { Inter } from "next/font/google";
+import "./globals.css";
+import { Providers } from "@/components/Providers";
+
+const inter = Inter({ subsets: ["latin"] });
 
 export const metadata: Metadata = {
-  title: "Group Mapper",
-  description: "Real-time location sharing for group trips",
+  title: "GroupMapper",
+  description: "Real-time group location sharing",
 };
 
 export default function RootLayout({
   children,
-}: {
+}: Readonly<{
   children: React.ReactNode;
-}) {
+}>) {
   return (
     <html lang="en">
-      <body className="min-h-screen bg-zinc-900 text-white antialiased">
-        <main className="flex min-h-screen flex-col">{children}</main>
+      <body
+        className={`${inter.className} antialiased bg-slate-950 text-white`}
+      >
+        <Providers>{children}</Providers>
       </body>
     </html>
   );

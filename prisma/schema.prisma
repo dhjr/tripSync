@@ -1,9 +1,6 @@
 // This is your Prisma schema file,
 // learn more about it in the docs: https://pris.ly/d/prisma-schema
 
-// Looking for ways to speed up your queries, or scale easily with your serverless or edge functions?
-// Try Prisma Accelerate: https://pris.ly/cli/accelerate-init
-
 generator client {
   provider = "prisma-client-js"
 }
@@ -11,25 +8,54 @@ generator client {
 datasource db {
   provider = "postgresql"
   url      = env("DATABASE_URL")
-
 }
 
+// -- Auth Models --
+
+model User {
+  id            String    @id @default(cuid())
+  name          String?
+  email         String?   @unique
+  password      String?   // For Credentials Auth
+  emailVerified DateTime?
+  image         String?
+  createdAt     DateTime  @default(now())
+  updatedAt     DateTime  @updatedAt
+
+  // Relations
+  ownedSessions  Session[]     @relation("SessionAdmin")
+  participations Participant[] 
+}
+
+// -- App Models --
 
 model Session {
   id        String   @id @default(cuid())
   name      String?
   createdAt DateTime @default(now())
-  adminId   String?
-  users     User[]
+  
+  // Admin is now a real User
+  adminId   String
+  admin     User     @relation("SessionAdmin", fields: [adminId], references: [id])
+  
+  participants Participant[]
 }
 
-model User {
+model Participant {
   id        String   @id @default(cuid())
-  name      String
+  joinedAt  DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  // Location Data (Ephemeral-ish)
   latitude  Float?
   longitude Float?
-  updatedAt DateTime @updatedAt
+
+  // Relations
+  userId    String
+  user      User     @relation(fields: [userId], references: [id])
   
   sessionId String
-  session   Session @relation(fields: [sessionId], references: [id])
+  session   Session  @relation(fields: [sessionId], references: [id])
+
+  @@unique([userId, sessionId]) // User can only be in a session once
 }

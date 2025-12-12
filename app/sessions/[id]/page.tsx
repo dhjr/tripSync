@@ -5,6 +5,7 @@ import { useRouter } from "next/navigation";
 import dynamic from "next/dynamic";
 import { io, Socket } from "socket.io-client";
 import { calculateDistance } from "@/lib/utils";
+import { useSession } from "next-auth/react";
 
 // Dynamically import Map to avoid SSR issues
 const SessionMap = dynamic(() => import("@/components/SessionMap"), {
@@ -19,29 +20,31 @@ interface User {
   longitude: number;
 }
 
+interface User {
+  id: string;
+  name: string;
+  latitude: number;
+  longitude: number;
+}
+
 export default function SessionPage({ params }: { params: Promise<{ id: string }> }) {
+  const { data: session, status } = useSession();
   const router = useRouter();
   const [sessionId, setSessionId] = useState<string | null>(null);
   const [sessionData, setSessionData] = useState<{ adminId: string } | null>(null);
-  const [currentUser, setCurrentUser] = useState<User | null>(null);
   const [activeUsers, setActiveUsers] = useState<User[]>([]);
   const [isConnected, setIsConnected] = useState(false);
   const [geoError, setGeoError] = useState<string | null>(null);
   const [focusLocation, setFocusLocation] = useState<{ lat: number; lng: number } | null>(null);
   const [isSidebarOpen, setIsSidebarOpen] = useState(true);
+  const [myLocation, setMyLocation] = useState<{ lat: number; lng: number } | null>(null);
   const socketRef = useRef<Socket | null>(null);
-  const currentUserRef = useRef<User | null>(null);
-
-  // Keep ref in sync with state for event handlers
-  useEffect(() => {
-    currentUserRef.current = currentUser;
-  }, [currentUser]);
-
+  
   // Unwrap params
   useEffect(() => {
     params.then((p) => {
         setSessionId(p.id);
-        // Fetch session details to get adminId
+        // Fetch session details
         fetch(`/api/sessions/${p.id}`)
             .then(res => res.json())
             .then(data => setSessionData(data))
@@ -49,103 +52,140 @@ export default function SessionPage({ params }: { params: Promise<{ id: string }
     });
   }, [params]);
 
+  // Handle Auth & Joining
   useEffect(() => {
-    if (!sessionId) return;
-    
-    // 1. Check local storage for user info
-    const storedUser = localStorage.getItem(`session_${sessionId}_user`);
-    if (!storedUser) {
-      router.push(`/sessions/join?sessionId=${sessionId}`);
-      return;
+    if (status === "loading") return;
+    if (status === "unauthenticated") {
+        router.push("/login");
+        return;
     }
-    const user = JSON.parse(storedUser);
-    setCurrentUser(user);
 
-    // 2. Initialize Socket
-    if (!socketRef.current) {
-      const socketInited = io(); // Connects to same host
-      socketRef.current = socketInited;
+    if (!sessionId || !session?.user) return;
 
-      socketInited.on("connect", () => {
-        console.log("Socket connected");
-        setIsConnected(true);
-        socketInited.emit("join-session", sessionId);
-      });
+    const joinSession = async () => {
+        try {
+            await fetch(`/api/sessions/${sessionId}/join`, { method: "POST" });
+            
+            // Initialize Socket after joining
+            if (!socketRef.current) {
+                const socketInited = io();
+                socketRef.current = socketInited;
 
-      socketInited.on("disconnect", () => {
-         console.log("Socket disconnected");
-         setIsConnected(false);
-      });
+                socketInited.on("connect", () => {
+                    console.log("Socket connected");
+                    setIsConnected(true);
+                    socketInited.emit("join-session", sessionId);
+                    
+                    // Initial location blast if available
+                     if (navigator.geolocation) {
+                        navigator.geolocation.getCurrentPosition(pos => {
+                             socketInited.emit("update-location", {
+                                sessionId,
+                                userId: session.user.id,
+                                name: session.user.name,
+                                lat: pos.coords.latitude,
+                                lng: pos.coords.longitude
+                             });
+                        });
+                     }
+                });
 
-      socketInited.on("user-joined", () => {
-         const user = currentUserRef.current;
-         if (user && user.latitude && user.longitude) {
-             socketInited.emit("update-location", {
-                 sessionId,
-                 userId: user.id,
-                 name: user.name,
-                 lat: user.latitude,
-                 lng: user.longitude
-             });
-         }
-      });
+                socketInited.on("disconnect", () => setIsConnected(false));
 
-      socketInited.on("session-update", (data: any) => {
-        setActiveUsers((prev) => {
-             const exists = prev.find(u => u.id === data.userId);
-             if (exists) {
-                 return prev.map(u => u.id === data.userId ? {...u, latitude: data.lat, longitude: data.lng} : u);
-             } else {
-                 return [...prev, { id: data.userId, name: data.name || "Unknown", latitude: data.lat, longitude: data.lng }];
+                socketInited.on("user-joined", () => {
+                   // Re-broadcast my location so new user sees me
+                   if (navigator.geolocation) {
+                        navigator.geolocation.getCurrentPosition(pos => {
+                             socketInited.emit("update-location", {
+                                sessionId,
+                                userId: session.user.id,
+                                name: session.user.name,
+                                lat: pos.coords.latitude,
+                                lng: pos.coords.longitude
+                             });
+                        });
+                   }
+                });
+
+                socketInited.on("session-update", (data: any) => {
+                    setActiveUsers((prev) => {
+                         // Remove me from the list if the server sends me back (optional, but good for filtering)
+                         // But for now, we filter in render. 
+                         
+                         const exists = prev.find(u => u.id === data.userId);
+                         if (exists) {
+                             return prev.map(u => u.id === data.userId ? {...u, latitude: data.lat, longitude: data.lng} : u);
+                         } else {
+                             return [...prev, { id: data.userId, name: data.name || "Unknown", latitude: data.lat, longitude: data.lng }];
+                         }
+                    });
+                });
+            }
+
+             // Watch Location
+             if (navigator.geolocation) {
+                const watchId = navigator.geolocation.watchPosition(
+                    (position) => {
+                        setGeoError(null); // Clear error on success
+                        const { latitude, longitude } = position.coords;
+                        
+                        setMyLocation({ lat: latitude, lng: longitude });
+                        
+                        if (socketRef.current) {
+                            socketRef.current.emit("update-location", {
+                                sessionId,
+                                userId: session.user.id,
+                                name: session.user.name,
+                                lat: latitude,
+                                lng: longitude,
+                            });
+                        }
+                    },
+                    (error) => {
+                        // ... error handling
+                         console.error("Geo Error:", error);
+                         let msg = error.message;
+                         if (error.code === 1) msg = "Permission Denied";
+                         else if (error.code === 2) msg = "Position Unavailable";
+                         else if (error.code === 3) msg = "Timeout";
+                         setGeoError(msg);
+                    },
+                    { enableHighAccuracy: true, timeout: 10000, maximumAge: 0 }
+                );
+                return () => navigator.geolocation.clearWatch(watchId);
              }
-        });
-      });
-    }
 
-    // 3. Watch Location
-    if (typeof navigator !== "undefined" && navigator.geolocation) {
-      const watchId = navigator.geolocation.watchPosition(
-        (position) => {
-          setGeoError(null); // Clear error on success
-          const { latitude, longitude } = position.coords;
-          
-          const updatedUser = { ...user, latitude, longitude };
-          setCurrentUser(updatedUser);
-          
-          if (socketRef.current) {
-            socketRef.current.emit("update-location", {
-              sessionId,
-              userId: user.id,
-              name: user.name,
-              lat: latitude,
-              lng: longitude,
-            });
-          }
-        },
-        (error) => {
-             console.error("Geo Error:", error);
-             let msg = error.message;
-             if (error.code === 1) msg = "Location Permission Denied. Please allow access.";
-             else if (error.code === 2) msg = "Position Unavailable. Check GPS.";
-             else if (error.code === 3) msg = "Timeout getting location.";
-             setGeoError(msg);
-        },
-        { 
-            enableHighAccuracy: true, 
-            timeout: 10000, 
-            maximumAge: 0 
+        } catch (e) {
+            console.error(e);
         }
-      );
+    };
 
-      return () => {
-        navigator.geolocation.clearWatch(watchId);
+    joinSession();
+
+    return () => {
         socketRef.current?.disconnect();
         socketRef.current = null;
-      };
-    } else {
-        setGeoError("Geolocation not supported. HTTPS might be required.");
-    }
-  }, [sessionId, router]);
+    };
+
+  }, [sessionId, status, session, router]);
+
+  if (status === "loading" || !sessionId) {
+      return <div className="flex items-center justify-center min-h-screen text-white bg-slate-900">Loading Session...</div>;
+  }
+  
+  // Use auth session user as current user
+  const currentUser = session?.user ? { 
+      id: session.user.id, 
+      name: session.user.name || "Me", 
+      latitude: 0, 
+      longitude: 0 // We don't track my own lat/lng in state for display, mainly for map center which we can get from geo direct if needed, 
+      // but strictly existing logic used currentUser state. 
+      // Simplified: We rely on map to show "Me" via distinct prop, logic remains similar.
+  } : null; 
+  
+  // NOTE: currentUser state is removed, we verify map usage below.
+  // Actually, SessionMap takes `myLocation`. We need to track `myLocation` in state to pass to map.
+
 
   if (!sessionId) {
     return <div className="flex items-center justify-center min-h-screen text-white bg-slate-900">Loading Session...</div>;
@@ -212,10 +252,10 @@ export default function SessionPage({ params }: { params: Promise<{ id: string }
                      </div>
                      <div className="flex flex-col">
                          <span className="text-xs text-slate-400">You are logged in as</span>
-                         <span className="text-sm font-bold text-white">{currentUser?.name || "Connecting..."}</span>
+                         <span className="text-sm font-bold text-white">{session?.user?.name || "Connecting..."}</span>
                      </div>
                 </div>
-                {sessionData?.adminId === currentUser?.id && (
+                {sessionData?.adminId === session?.user?.id && (
                     <span className="px-2 py-0.5 text-[10px] font-bold bg-amber-500/20 text-amber-400 border border-amber-500/30 rounded uppercase tracking-wide">
                         Admin
                     </span>
@@ -223,7 +263,7 @@ export default function SessionPage({ params }: { params: Promise<{ id: string }
             </div>
 
             {/* Admin Controls */}
-            {sessionData?.adminId === currentUser?.id && (
+            {sessionData?.adminId === session?.user?.id && (
                  <button 
                     className="w-full text-xs font-semibold bg-slate-800 hover:bg-slate-700 text-slate-300 py-2 rounded-lg border border-slate-700 transition-colors flex items-center justify-center gap-2"
                     onClick={() => alert("Settings Panel (Admin Only)")}
@@ -243,7 +283,7 @@ export default function SessionPage({ params }: { params: Promise<{ id: string }
                         <p className="text-sm text-slate-500 italic px-2">Waiting for others to join...</p>
                     ) : (
                         activeUsers.map(u => {
-                            const dist = currentUser ? calculateDistance(currentUser.latitude, currentUser.longitude, u.latitude, u.longitude) : 0;
+                            const dist = myLocation ? calculateDistance(myLocation.lat, myLocation.lng, u.latitude, u.longitude) : 0;
                             return (
                                 <div 
                                     key={u.id} 
@@ -271,8 +311,8 @@ export default function SessionPage({ params }: { params: Promise<{ id: string }
                 <button 
                     className="w-full py-3 bg-gradient-to-r from-indigo-600 to-blue-600 hover:from-indigo-500 hover:to-blue-500 text-white rounded-xl font-bold text-sm shadow-lg shadow-indigo-500/20 active:scale-[0.98] transition-all flex items-center justify-center gap-2"
                     onClick={() => {
-                        if (currentUser && currentUser.latitude && currentUser.longitude) {
-                            setFocusLocation({ lat: currentUser.latitude, lng: currentUser.longitude });
+                        if (myLocation) {
+                            setFocusLocation(myLocation);
                         } else {
                             alert("Location not found yet.");
                         }
@@ -296,8 +336,8 @@ export default function SessionPage({ params }: { params: Promise<{ id: string }
       </div>
  
        <SessionMap 
-        myLocation={currentUser ? { lat: currentUser.latitude, lng: currentUser.longitude } : null} 
-        users={activeUsers.filter(u => u.id !== currentUser?.id)} 
+        myLocation={myLocation} 
+        users={activeUsers.filter(u => u.id !== session?.user?.id)} 
         focusTarget={focusLocation}
       />
     </div>

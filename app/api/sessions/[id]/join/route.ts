@@ -1,48 +1,53 @@
 import { NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
+import { getServerSession } from "next-auth";
+import { authOptions } from "@/lib/authOptions";
 
-export async function POST(
-  request: Request,
-  { params }: { params: Promise<{ id: string }> }
-) {
+export async function POST(req: Request, { params }: { params: Promise<{ id: string }> }) {
   try {
-    const { name } = await request.json();
-    const { id } = await params;
-    const sessionId = id;
+    const session = await getServerSession(authOptions);
+    const { id: sessionId } = await params;
 
-    if (!name || !sessionId) {
-      return NextResponse.json(
-        { error: "Name and Session ID are required" },
-        { status: 400 }
-      );
+    if (!session || !session.user || !session.user.id) {
+      return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
     }
 
     // Check if session exists
-    const session = await prisma.session.findUnique({
+    const existingSession = await prisma.session.findUnique({
       where: { id: sessionId },
     });
 
-    if (!session) {
-      return NextResponse.json(
-        { error: "Session not found" },
-        { status: 404 }
-      );
+    if (!existingSession) {
+      return NextResponse.json({ error: "Session not found" }, { status: 404 });
     }
 
-    // Create user
-    const user = await prisma.user.create({
-      data: {
-        name,
-        sessionId,
+    // Upsert Participant
+    const participant = await prisma.participant.upsert({
+      where: {
+        userId_sessionId: {
+            userId: session.user.id,
+            sessionId: sessionId,
+        }
       },
+      update: {
+          updatedAt: new Date(),
+      },
+      create: {
+        userId: session.user.id,
+        sessionId: sessionId,
+      },
+      include: {
+          user: true // Return user info
+      }
     });
 
-    return NextResponse.json(user);
+    return NextResponse.json({ 
+        participantId: participant.id,
+        user: participant.user 
+    });
+
   } catch (error) {
-    console.error("Error joining session:", error);
-    return NextResponse.json(
-      { error: "Failed to join session" },
-      { status: 500 }
-    );
+    console.error("Join session error:", error);
+    return NextResponse.json({ error: "Internal Error" }, { status: 500 });
   }
 }

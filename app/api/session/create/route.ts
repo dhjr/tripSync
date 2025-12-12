@@ -1,42 +1,31 @@
 import { NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
+import { getServerSession } from "next-auth";
+import { authOptions } from "@/lib/authOptions";
 
 export async function POST(req: Request) {
   try {
-    const { name, userName } = await req.json();
+    const session = await getServerSession(authOptions);
 
-    if (!userName) {
-      return NextResponse.json(
-        { error: "Your name is required to start a session" },
-        { status: 400 }
-      );
+    if (!session || !session.user || !session.user.id) {
+      return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
     }
 
-    // Transaction to ensure atomicity
-    const { session, user } = await prisma.$transaction(async (tx) => {
-      // 1. Create User first (we need ID for adminId, but user needs sessionId... catch-22?)
-      // Actually simpler: Create Session, then Create User, then Update Session with adminId.
-      
-      const s = await tx.session.create({
-        data: { name: name || "New Session" },
-      });
+    const { name } = await req.json();
 
-      const u = await tx.user.create({
-        data: {
-          name: userName,
-          sessionId: s.id,
-        },
-      });
+    if (!name) {
+      return NextResponse.json({ error: "Session name is required" }, { status: 400 });
+    }
 
-      const updatedSession = await tx.session.update({
-        where: { id: s.id },
-        data: { adminId: u.id },
-      });
-
-      return { session: updatedSession, user: u };
+    // Create session with authenticated user as Admin
+    const newSession = await prisma.session.create({
+      data: {
+        name,
+        adminId: session.user.id,
+      },
     });
 
-    return NextResponse.json({ session, user });
+    return NextResponse.json({ sessionId: newSession.id });
   } catch (error) {
     console.error("Create session error:", error);
     return NextResponse.json(
