@@ -5,7 +5,7 @@ import { useRouter } from "next/navigation";
 import dynamic from "next/dynamic";
 import { io, Socket } from "socket.io-client";
 import { calculateDistance, stringToColor } from "@/lib/utils";
-import { useSession } from "next-auth/react";
+// import { useSession } from "next-auth/react";
 
 // Dynamically import Map to avoid SSR issues
 const SessionMap = dynamic(() => import("@/components/SessionMap"), {
@@ -28,7 +28,32 @@ interface User {
 }
 
 export default function SessionPage({ params }: { params: Promise<{ id: string }> }) {
-  const { data: session, status } = useSession();
+  // const { data: session, status } = useSession(); 
+  const [user, setUser] = useState<{id: string, name: string} | null>(null);
+  
+  // Load Guest User
+  useEffect(() => {
+      const uId = localStorage.getItem("groupmapper_uid");
+      const uName = localStorage.getItem("groupmapper_name");
+      if (uId && uName) {
+          setUser({ id: uId, name: uName });
+      } else {
+          // Auto-login for direct session links
+          const randomName = "Guest_" + Math.floor(Math.random() * 10000);
+          console.log("No user found, creating guest...", randomName);
+          fetch("/api/user/guest", {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ name: randomName })
+          }).then(res => res.json()).then(data => {
+              if (data.id) {
+                  localStorage.setItem("groupmapper_uid", data.id);
+                  localStorage.setItem("groupmapper_name", data.name);
+                  setUser(data);
+              }
+          }).catch(console.error);
+      }
+  }, []);
   const router = useRouter();
   const [sessionId, setSessionId] = useState<string | null>(null);
   const [sessionData, setSessionData] = useState<{ adminId: string } | null>(null);
@@ -47,27 +72,51 @@ export default function SessionPage({ params }: { params: Promise<{ id: string }
         
         // Parallel Fetch: Details + Join
         // We only join if we are authenticated. 
-        if (status === "authenticated" && session?.user) {
+        // Parallel Fetch: Details + Join
+        // We only join if we are authenticated (have guest user). 
+        if (user) {
              Promise.all([
                  fetch(`/api/sessions/${p.id}`).then(res => res.json()),
-                 fetch(`/api/sessions/${p.id}/join`, { method: "POST" })
+                 fetch(`/api/sessions/${p.id}/join`, { 
+                     method: "POST",
+                     headers: { "x-user-id": user.id } 
+                 })
              ]).then(([data, _joinRes]) => {
                  setSessionData(data);
+                 if (data.participants) {
+                     setActiveUsers(data.participants.map((p: any) => ({
+                         id: p.user.id,
+                         name: p.user.name || "Unknown",
+                         // Use saved location or default to 0,0 (or handle nulls)
+                         latitude: p.latitude || 0,
+                         longitude: p.longitude || 0
+                     })));
+                 }
                  console.log("Joined session & loaded data");
              }).catch(err => console.error("Failed to init session", err));
         } else {
              // Just fetch details if not logged in (middleware might block anyway, but for safety)
              fetch(`/api/sessions/${p.id}`)
                 .then(res => res.json())
-                .then(data => setSessionData(data))
+                .then(data => {
+                    setSessionData(data);
+                    if (data.participants) {
+                        setActiveUsers(data.participants.map((p: any) => ({
+                            id: p.user.id,
+                            name: p.user.name || "Unknown",
+                            latitude: p.latitude || 0,
+                            longitude: p.longitude || 0
+                        })));
+                    }
+                })
                 .catch(err => console.error("Failed to fetch session", err));
         }
     });
-  }, [params, status, session]); // Dependencies: run when params resolve or auth status changes
+  }, [params, user]); // Dependencies: run when params resolve or auth status changes
 
   // Socket Logic - Separate from Data Fetching
   useEffect(() => {
-    if (!sessionId || status !== "authenticated" || !session?.user) return;
+    if (!sessionId || !user) return;
 
     if (!socketRef.current) {
         const socketInited = io();
@@ -86,8 +135,8 @@ export default function SessionPage({ params }: { params: Promise<{ id: string }
                      
                      socketInited.emit("update-location", {
                         sessionId,
-                        userId: session.user.id,
-                        name: session.user.name,
+                        userId: user.id,
+                        name: user.name,
                         lat: pos.coords.latitude,
                         lng: pos.coords.longitude
                      });
@@ -102,8 +151,8 @@ export default function SessionPage({ params }: { params: Promise<{ id: string }
              if (navigator.geolocation && myLocation) {
                  socketRef.current?.emit("update-location", {
                     sessionId,
-                    userId: session.user.id,
-                    name: session.user.name,
+                    userId: user.id,
+                    name: user.name,
                     lat: myLocation.lat,
                     lng: myLocation.lng
                  });
@@ -128,57 +177,74 @@ export default function SessionPage({ params }: { params: Promise<{ id: string }
         socketRef.current?.disconnect();
         socketRef.current = null;
     };
-  }, [sessionId, status, session]); 
+  }, [sessionId, user]); 
   
   // Separate Location Watcher
+  const lastEmitRef = useRef<number>(0);
+  const [retryKey, setRetryKey] = useState(0);
+  const [useHighAccuracy, setUseHighAccuracy] = useState(true);
+
   useEffect(() => {
      if (!sessionId || !navigator.geolocation) return;
      
+     console.log(`Starting watcher. High Accuracy: ${useHighAccuracy}`);
+
      const watchId = navigator.geolocation.watchPosition(
         (position) => {
              setGeoError(null);
              const { latitude, longitude } = position.coords;
 
-             // Optimization: Only update state if moved significantly? 
-             // For now, just setting state is fine, but we will fix MapUpdater to not re-fly.
              setMyLocation({ lat: latitude, lng: longitude });
 
-             if (socketRef.current && session?.user) {
+             const now = Date.now();
+             if (socketRef.current && user && (now - lastEmitRef.current > 1000)) {
+                lastEmitRef.current = now;
                 socketRef.current.emit("update-location", {
                   sessionId,
-                  userId: session.user.id,
-                  name: session.user.name,
+                  userId: user.id,
+                  name: user.name,
                   lat: latitude,
                   lng: longitude,
                 });
              }
         },
         (error) => {
+             console.warn("Geo Error:", error);
              let msg = error.message;
              if (error.code === 1) msg = "Permission Denied";
              else if (error.code === 2) msg = "Position Unavailable";
              else if (error.code === 3) msg = "Timeout";
+             
+             // Auto-downgrade logic
+             if (useHighAccuracy && (error.code === 2 || error.code === 3)) {
+                 msg += " (Switching to Low Accuracy...)";
+                 setUseHighAccuracy(false); // This will trigger re-effect
+             }
+             
              setGeoError(msg);
         },
-        { enableHighAccuracy: false, timeout: 20000, maximumAge: 1000 }
+        { enableHighAccuracy: useHighAccuracy, timeout: 30000, maximumAge: 1000 }
      );
 
      return () => navigator.geolocation.clearWatch(watchId);
-  }, [sessionId, session]);
+  }, [sessionId, user, retryKey, useHighAccuracy]);
 
-  if (status === "loading" || !sessionId) {
-      return <div className="flex items-center justify-center min-h-screen text-white bg-slate-900">Loading Session...</div>;
+  if (!user || !sessionId) {
+      return (
+        <div className="flex flex-col items-center justify-center min-h-screen text-white bg-slate-900 gap-4">
+             <div className="w-10 h-10 border-4 border-indigo-500 border-t-transparent rounded-full animate-spin"></div>
+             <p className="text-slate-400">Joining Session...</p>
+        </div>
+      );
   }
   
-  // Use auth session user as current user
-  const currentUser = session?.user ? { 
-      id: session.user.id, 
-      name: session.user.name || "Me", 
+  // Use auth session user as current user update
+  const currentUser = user ? { 
+      id: user.id, 
+      name: user.name || "Me", 
       latitude: 0, 
-      longitude: 0 // We don't track my own lat/lng in state for display, mainly for map center which we can get from geo direct if needed, 
-      // but strictly existing logic used currentUser state. 
-      // Simplified: We rely on map to show "Me" via distinct prop, logic remains similar.
-  } : null; 
+      longitude: 0 
+  } : null;  
   
   // NOTE: currentUser state is removed, we verify map usage below.
   // Actually, SessionMap takes `myLocation`. We need to track `myLocation` in state to pass to map.
@@ -229,13 +295,29 @@ export default function SessionPage({ params }: { params: Promise<{ id: string }
             {geoError && (
                 <div className="p-3 bg-rose-500/10 border border-rose-500/20 text-rose-300 text-xs rounded-lg flex gap-2 items-start">
                     <span>⚠️</span>
-                    <div>
-                        <strong>Location Error:</strong> {geoError}
-                        {!isSecure && (
-                            <div className="mt-1 opacity-75">
-                                Enable HTTPS for better accuracy.
-                            </div>
-                        )}
+                    <div className="flex flex-col gap-2 w-full">
+                        <div>
+                            <strong>Location Error:</strong> {geoError}
+                            {!isSecure && (
+                                <div className="mt-1 opacity-75">
+                                    Enable HTTPS for better accuracy.
+                                </div>
+                            )}
+                        </div>
+                        <div className="flex items-center gap-2">
+                            <button 
+                                onClick={() => {
+                                    setGeoError(null);
+                                    setRetryKey(prev => prev + 1);
+                                }}
+                                className="px-2 py-1 bg-rose-500/20 hover:bg-rose-500/30 text-rose-200 rounded text-xs border border-rose-500/30 transition-colors cursor-pointer active:scale-95"
+                            >
+                                🔄 Retry
+                            </button>
+                            <span className="text-[10px] opacity-70 border border-white/10 px-1 rounded">
+                                Mode: {useHighAccuracy ? "High Res" : "Low Res"}
+                            </span>
+                        </div>
                     </div>
                 </div>
             )}
@@ -249,10 +331,10 @@ export default function SessionPage({ params }: { params: Promise<{ id: string }
                      </div>
                      <div className="flex flex-col">
                          <span className="text-xs text-slate-400">You are logged in as</span>
-                         <span className="text-sm font-bold text-white">{session?.user?.name || "Connecting..."}</span>
+                         <span className="text-sm font-bold text-white">{user?.name || "Connecting..."}</span>
                      </div>
                 </div>
-                {sessionData?.adminId === session?.user?.id && (
+                {sessionData?.adminId === user?.id && (
                     <span className="px-2 py-0.5 text-[10px] font-bold bg-amber-500/20 text-amber-400 border border-amber-500/30 rounded uppercase tracking-wide">
                         Admin
                     </span>
@@ -260,7 +342,7 @@ export default function SessionPage({ params }: { params: Promise<{ id: string }
             </div>
 
             {/* Admin Controls */}
-            {sessionData?.adminId === session?.user?.id && (
+            {sessionData?.adminId === user?.id && (
                  <button 
                     className="w-full text-xs font-semibold bg-slate-800 hover:bg-slate-700 text-slate-300 py-2 rounded-lg border border-slate-700 transition-colors flex items-center justify-center gap-2"
                     onClick={() => alert("Settings Panel (Admin Only)")}
@@ -294,7 +376,7 @@ export default function SessionPage({ params }: { params: Promise<{ id: string }
                                         <span className="text-sm font-medium text-slate-200 group-hover:text-white transition-colors">{u.name}</span>
                                     </div>
                                     <div className="flex items-center gap-1 text-xs font-mono text-emerald-400 bg-emerald-500/10 px-2 py-1 rounded">
-                                        📍 {dist} km
+                                        📍 {(dist / 1000).toFixed(2)} km
                                     </div>
                                 </div>
                             )
@@ -321,11 +403,13 @@ export default function SessionPage({ params }: { params: Promise<{ id: string }
                 <button 
                     className="w-full py-3 bg-slate-800 hover:bg-slate-700 text-slate-300 hover:text-white rounded-xl font-semibold text-sm border border-slate-700 active:scale-[0.98] transition-all flex items-center justify-center gap-2"
                     onClick={() => {
-                        navigator.clipboard.writeText(window.location.href);
-                        alert("Link copied!");
+                        if (sessionId) {
+                            navigator.clipboard.writeText(sessionId);
+                            alert("Session ID copied!");
+                        }
                     }}
                 >
-                    🔗 Copy Invite Link
+                    🔗 Copy Session ID
                 </button>
             </div>
             </div>
@@ -334,7 +418,7 @@ export default function SessionPage({ params }: { params: Promise<{ id: string }
  
        <SessionMap 
         myLocation={myLocation} 
-        users={activeUsers.filter(u => u.id !== session?.user?.id)} 
+        users={activeUsers.filter(u => u.id !== user?.id)}  
         focusTarget={focusLocation}
       />
     </div>

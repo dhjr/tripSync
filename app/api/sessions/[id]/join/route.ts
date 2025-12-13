@@ -8,7 +8,12 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
     const session = await getServerSession(authOptions);
     const { id: sessionId } = await params;
 
-    if (!session || !session.user || !session.user.id) {
+    let userId = session?.user?.id;
+    if (!userId) {
+        userId = req.headers.get("x-user-id") || undefined; 
+    }
+
+    if (!userId) {
       return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
     }
 
@@ -25,7 +30,7 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
     const participant = await prisma.participant.upsert({
       where: {
         userId_sessionId: {
-            userId: session.user.id,
+            userId: userId,
             sessionId: sessionId,
         }
       },
@@ -33,7 +38,7 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
           updatedAt: new Date(),
       },
       create: {
-        userId: session.user.id,
+        userId: userId,
         sessionId: sessionId,
       },
       include: {

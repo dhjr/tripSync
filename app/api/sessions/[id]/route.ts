@@ -13,6 +13,11 @@ export async function GET(
       include: {
         admin: {
             select: { name: true, image: true, id: true }
+        },
+        participants: {
+            include: {
+                user: { select: { id: true, name: true, image: true } }
+            }
         }
       },
     });

@@ -5,8 +5,9 @@
   "scripts": {
     "dev": "ts-node --project tsconfig.server.json server.ts",
     "build": "next build",
-    "start": "next start",
-    "lint": "eslint"
+    "start": "ts-node --project tsconfig.server.json server.ts",
+    "lint": "eslint",
+    "share": "npx localtunnel --port 3000 --subdomain groupmapper-live-map"
   },
   "dependencies": {
     "@prisma/client": "^4.16.2",

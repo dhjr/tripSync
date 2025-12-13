@@ -1,6 +1,7 @@
 import { createServer } from "http";
 import next from "next";
 import { Server } from "socket.io";
+import { prisma } from "./lib/prisma";
 
 const dev = process.env.NODE_ENV !== "production";
 const hostname = "0.0.0.0";
@@ -19,6 +20,10 @@ app.prepare().then(() => {
     }
   });
 
+
+  // Track last saved time per user to throttle DB writes
+  const lastSavedWith: Record<string, number> = {};
+
   io.on("connection", (socket) => {
     console.log("Socket connected:", socket.id);
 
@@ -29,9 +34,35 @@ app.prepare().then(() => {
       socket.to(sessionId).emit("user-joined", { userId: socket.id });
     });
 
-    socket.on("update-location", (data: { sessionId: string; userId: string; name: string; lat: number; lng: number }) => {
-       // Broadcast to everyone else in the room
+    socket.on("update-location", async (data: { sessionId: string; userId: string; name: string; lat: number; lng: number }) => {
+       // Broadcast to everyone else in the room IMMEDIATELY for real-time feel
        socket.to(data.sessionId).emit("session-update", data);
+       
+       // Throttle DB Persistence: Only save once every 5 seconds per user
+       const now = Date.now();
+       const last = lastSavedWith[data.userId] || 0;
+
+       if (now - last > 5000) {
+           lastSavedWith[data.userId] = now;
+           try {
+               await prisma.participant.update({
+                   where: {
+                       userId_sessionId: {
+                           userId: data.userId,
+                           sessionId: data.sessionId
+                       }
+                   },
+                   data: {
+                       latitude: data.lat,
+                       longitude: data.lng,
+                       updatedAt: new Date()
+                   }
+               });
+               // Optional: console.log(`Persisted location for ${data.userId}`);
+           } catch (err) {
+               console.error("Failed to persist location:", err);
+           }
+       }
     });
 
     socket.on("disconnect", () => {

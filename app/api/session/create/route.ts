@@ -6,9 +6,17 @@ import { authOptions } from "@/lib/authOptions";
 export async function POST(req: Request) {
   try {
     const session = await getServerSession(authOptions);
-    console.log("Create Session - Auth Session:", session); // DEBUG
+    
+    // Auth Check: Allow Session OR Guest Header
+    let userId = session?.user?.id;
+    if (!userId) {
+        // Check for guest header
+        userId = req.headers.get("x-user-id") || undefined;
+    }
 
-    if (!session || !session.user || !session.user.id) {
+    console.log("Create Session - Auth User:", userId); // DEBUG
+
+    if (!userId) {
       console.log("Create Session - Unauthorized"); // DEBUG
       return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
     }
@@ -21,13 +29,13 @@ export async function POST(req: Request) {
       return NextResponse.json({ error: "Session name is required" }, { status: 400 });
     }
 
-    console.log("Create Session - Creating in DB for Admin:", session.user.id); // DEBUG
+    console.log("Create Session - Creating in DB for Admin:", userId); // DEBUG
 
     // Create session with authenticated user as Admin
     const newSession = await prisma.session.create({
       data: {
         name,
-        adminId: session.user.id,
+        adminId: userId,
       },
     });
 
