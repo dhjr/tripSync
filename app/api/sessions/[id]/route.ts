@@ -11,7 +11,9 @@ export async function GET(
     const session = await prisma.session.findUnique({
       where: { id },
       include: {
-        users: true, // Optional: might want list of users
+        admin: {
+            select: { name: true, image: true, id: true }
+        }
       },
     });
 

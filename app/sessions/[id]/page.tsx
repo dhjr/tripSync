@@ -4,7 +4,7 @@ import { useEffect, useState, useRef } from "react";
 import { useRouter } from "next/navigation";
 import dynamic from "next/dynamic";
 import { io, Socket } from "socket.io-client";
-import { calculateDistance } from "@/lib/utils";
+import { calculateDistance, stringToColor } from "@/lib/utils";
 import { useSession } from "next-auth/react";
 
 // Dynamically import Map to avoid SSR issues
@@ -44,130 +44,127 @@ export default function SessionPage({ params }: { params: Promise<{ id: string }
   useEffect(() => {
     params.then((p) => {
         setSessionId(p.id);
-        // Fetch session details
-        fetch(`/api/sessions/${p.id}`)
-            .then(res => res.json())
-            .then(data => setSessionData(data))
-            .catch(err => console.error("Failed to fetch session", err));
+        
+        // Parallel Fetch: Details + Join
+        // We only join if we are authenticated. 
+        if (status === "authenticated" && session?.user) {
+             Promise.all([
+                 fetch(`/api/sessions/${p.id}`).then(res => res.json()),
+                 fetch(`/api/sessions/${p.id}/join`, { method: "POST" })
+             ]).then(([data, _joinRes]) => {
+                 setSessionData(data);
+                 console.log("Joined session & loaded data");
+             }).catch(err => console.error("Failed to init session", err));
+        } else {
+             // Just fetch details if not logged in (middleware might block anyway, but for safety)
+             fetch(`/api/sessions/${p.id}`)
+                .then(res => res.json())
+                .then(data => setSessionData(data))
+                .catch(err => console.error("Failed to fetch session", err));
+        }
     });
-  }, [params]);
+  }, [params, status, session]); // Dependencies: run when params resolve or auth status changes
 
-  // Handle Auth & Joining
+  // Socket Logic - Separate from Data Fetching
   useEffect(() => {
-    if (status === "loading") return;
-    if (status === "unauthenticated") {
-        router.push("/login");
-        return;
+    if (!sessionId || status !== "authenticated" || !session?.user) return;
+
+    if (!socketRef.current) {
+        const socketInited = io();
+        socketRef.current = socketInited;
+
+        socketInited.on("connect", () => {
+            console.log("Socket connected");
+            setIsConnected(true);
+            socketInited.emit("join-session", sessionId);
+            
+            // Initial location blast
+             if (navigator.geolocation) {
+                navigator.geolocation.getCurrentPosition(pos => {
+                     // Initial set of my location
+                     setMyLocation({ lat: pos.coords.latitude, lng: pos.coords.longitude });
+                     
+                     socketInited.emit("update-location", {
+                        sessionId,
+                        userId: session.user.id,
+                        name: session.user.name,
+                        lat: pos.coords.latitude,
+                        lng: pos.coords.longitude
+                     });
+                });
+             }
+        });
+
+        socketInited.on("disconnect", () => setIsConnected(false));
+
+        socketInited.on("user-joined", () => {
+             // Re-broadcast
+             if (navigator.geolocation && myLocation) {
+                 socketRef.current?.emit("update-location", {
+                    sessionId,
+                    userId: session.user.id,
+                    name: session.user.name,
+                    lat: myLocation.lat,
+                    lng: myLocation.lng
+                 });
+             }
+        });
+
+        socketInited.on("session-update", (data: any) => {
+            setActiveUsers((prev) => {
+                 const exists = prev.find(u => u.id === data.userId);
+                 if (exists) {
+                     return prev.map(u => u.id === data.userId ? {...u, latitude: data.lat, longitude: data.lng} : u);
+                 } else {
+                     return [...prev, { id: data.userId, name: data.name || "Unknown", latitude: data.lat, longitude: data.lng }];
+                 }
+            });
+        });
     }
 
-    if (!sessionId || !session?.user) return;
-
-    const joinSession = async () => {
-        try {
-            await fetch(`/api/sessions/${sessionId}/join`, { method: "POST" });
-            
-            // Initialize Socket after joining
-            if (!socketRef.current) {
-                const socketInited = io();
-                socketRef.current = socketInited;
-
-                socketInited.on("connect", () => {
-                    console.log("Socket connected");
-                    setIsConnected(true);
-                    socketInited.emit("join-session", sessionId);
-                    
-                    // Initial location blast if available
-                     if (navigator.geolocation) {
-                        navigator.geolocation.getCurrentPosition(pos => {
-                             socketInited.emit("update-location", {
-                                sessionId,
-                                userId: session.user.id,
-                                name: session.user.name,
-                                lat: pos.coords.latitude,
-                                lng: pos.coords.longitude
-                             });
-                        });
-                     }
-                });
-
-                socketInited.on("disconnect", () => setIsConnected(false));
-
-                socketInited.on("user-joined", () => {
-                   // Re-broadcast my location so new user sees me
-                   if (navigator.geolocation) {
-                        navigator.geolocation.getCurrentPosition(pos => {
-                             socketInited.emit("update-location", {
-                                sessionId,
-                                userId: session.user.id,
-                                name: session.user.name,
-                                lat: pos.coords.latitude,
-                                lng: pos.coords.longitude
-                             });
-                        });
-                   }
-                });
-
-                socketInited.on("session-update", (data: any) => {
-                    setActiveUsers((prev) => {
-                         // Remove me from the list if the server sends me back (optional, but good for filtering)
-                         // But for now, we filter in render. 
-                         
-                         const exists = prev.find(u => u.id === data.userId);
-                         if (exists) {
-                             return prev.map(u => u.id === data.userId ? {...u, latitude: data.lat, longitude: data.lng} : u);
-                         } else {
-                             return [...prev, { id: data.userId, name: data.name || "Unknown", latitude: data.lat, longitude: data.lng }];
-                         }
-                    });
-                });
-            }
-
-             // Watch Location
-             if (navigator.geolocation) {
-                const watchId = navigator.geolocation.watchPosition(
-                    (position) => {
-                        setGeoError(null); // Clear error on success
-                        const { latitude, longitude } = position.coords;
-                        
-                        setMyLocation({ lat: latitude, lng: longitude });
-                        
-                        if (socketRef.current) {
-                            socketRef.current.emit("update-location", {
-                                sessionId,
-                                userId: session.user.id,
-                                name: session.user.name,
-                                lat: latitude,
-                                lng: longitude,
-                            });
-                        }
-                    },
-                    (error) => {
-                        // ... error handling
-                         console.error("Geo Error:", error);
-                         let msg = error.message;
-                         if (error.code === 1) msg = "Permission Denied";
-                         else if (error.code === 2) msg = "Position Unavailable";
-                         else if (error.code === 3) msg = "Timeout";
-                         setGeoError(msg);
-                    },
-                    { enableHighAccuracy: true, timeout: 10000, maximumAge: 0 }
-                );
-                return () => navigator.geolocation.clearWatch(watchId);
-             }
-
-        } catch (e) {
-            console.error(e);
-        }
-    };
-
-    joinSession();
-
+    // Watch Location - Separate loop? No, keep it here or separate effect. 
+    // Separate effect is better for cleanup.
     return () => {
         socketRef.current?.disconnect();
         socketRef.current = null;
     };
+  }, [sessionId, status, session]); 
+  
+  // Separate Location Watcher
+  useEffect(() => {
+     if (!sessionId || !navigator.geolocation) return;
+     
+     const watchId = navigator.geolocation.watchPosition(
+        (position) => {
+             setGeoError(null);
+             const { latitude, longitude } = position.coords;
 
-  }, [sessionId, status, session, router]);
+             // Optimization: Only update state if moved significantly? 
+             // For now, just setting state is fine, but we will fix MapUpdater to not re-fly.
+             setMyLocation({ lat: latitude, lng: longitude });
+
+             if (socketRef.current && session?.user) {
+                socketRef.current.emit("update-location", {
+                  sessionId,
+                  userId: session.user.id,
+                  name: session.user.name,
+                  lat: latitude,
+                  lng: longitude,
+                });
+             }
+        },
+        (error) => {
+             let msg = error.message;
+             if (error.code === 1) msg = "Permission Denied";
+             else if (error.code === 2) msg = "Position Unavailable";
+             else if (error.code === 3) msg = "Timeout";
+             setGeoError(msg);
+        },
+        { enableHighAccuracy: false, timeout: 20000, maximumAge: 1000 }
+     );
+
+     return () => navigator.geolocation.clearWatch(watchId);
+  }, [sessionId, session]);
 
   if (status === "loading" || !sessionId) {
       return <div className="flex items-center justify-center min-h-screen text-white bg-slate-900">Loading Session...</div>;
@@ -291,7 +288,7 @@ export default function SessionPage({ params }: { params: Promise<{ id: string }
                                     className="group flex items-center justify-between p-3 rounded-xl bg-slate-800/30 hover:bg-slate-700/50 border border-transparent hover:border-slate-600 cursor-pointer transition-all duration-200"
                                 >
                                     <div className="flex items-center gap-3">
-                                        <div className="w-8 h-8 rounded-full bg-slate-700 flex items-center justify-center text-xs font-bold text-slate-300 border border-slate-600 group-hover:scale-110 transition-transform">
+                                        <div className="w-8 h-8 rounded-full flex items-center justify-center font-bold text-white text-xs border border-white/20 shadow-sm" style={{ backgroundColor: stringToColor(u.name) }}>
                                             {u.name.charAt(0).toUpperCase()}
                                         </div>
                                         <span className="text-sm font-medium text-slate-200 group-hover:text-white transition-colors">{u.name}</span>
@@ -312,7 +309,7 @@ export default function SessionPage({ params }: { params: Promise<{ id: string }
                     className="w-full py-3 bg-gradient-to-r from-indigo-600 to-blue-600 hover:from-indigo-500 hover:to-blue-500 text-white rounded-xl font-bold text-sm shadow-lg shadow-indigo-500/20 active:scale-[0.98] transition-all flex items-center justify-center gap-2"
                     onClick={() => {
                         if (myLocation) {
-                            setFocusLocation(myLocation);
+                            setFocusLocation({ ...myLocation });
                         } else {
                             alert("Location not found yet.");
                         }

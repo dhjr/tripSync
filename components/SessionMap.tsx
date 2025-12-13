@@ -3,7 +3,7 @@
 import { MapContainer, TileLayer, Marker, Popup, useMap } from "react-leaflet";
 import "leaflet/dist/leaflet.css";
 import L from "leaflet";
-import { useEffect } from "react";
+import { useEffect, useRef } from "react";
 
 // Fix for default marker icon in Next.js
 // @ts-expect-error
@@ -57,10 +57,27 @@ interface MapProps {
   focusTarget: { lat: number; lng: number } | null;
 }
 
-function MapUpdater({ center }: { center: { lat: number; lng: number } }) {
+function MapUpdater({ center }: { center: { lat: number; lng: number } | null }) {
   const map = useMap();
+  const hasCentered = useRef(false);
+  const lastCenter = useRef<{ lat: number; lng: number } | null>(null);
+
   useEffect(() => {
-    map.flyTo(center, 16); // High zoom for focus
+    if (!center) return;
+    
+    // Only fly to if we haven't centered yet, OR if the center has changed significantly (e.g. user clicked "Recenter" passing a new object)
+    // However, if "center" is just myLocation updating from GPS, we don't want to flyTo every time.
+    // The parent should pass a distinct "focusTarget" for explicit moves, and "myLocation" for markers.
+    // But currently, the parent passes "focusTarget" to this MapUpdater. 
+    
+    // Check if it's a new target request
+    const isNewTarget = !lastCenter.current || (lastCenter.current.lat !== center.lat || lastCenter.current.lng !== center.lng);
+    
+    if (isNewTarget) {
+         map.flyTo(center, 16, { duration: 1.5 });
+         hasCentered.current = true;
+         lastCenter.current = center;
+    }
   }, [center, map]);
   return null;
 }
